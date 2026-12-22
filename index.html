@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>アイスブレイク</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#fff7ed;color:#3b2f2f;text-align:center}
+  main{max-width:460px;margin:0 auto;padding:32px 20px}
+  section{display:none} section.on{display:block}
+  h1{font-size:1.5rem;line-height:1.6}
+  input{width:100%;font-size:1.3rem;padding:14px;border:2px solid #fdba74;border-radius:12px;text-align:center}
+  button.main{width:100%;margin-top:18px;font-size:1.25rem;font-weight:bold;padding:16px;border:0;border-radius:999px;background:#ea580c;color:#fff}
+  button.main:disabled{opacity:.5}
+  .err{color:#b91c1c;min-height:1.5em}
+  .mark{font-size:6rem;line-height:1.3}
+  .partner{font-size:2.2rem;font-weight:bold;color:#c2410c;word-break:break-all}
+  .me{margin-top:24px;font-size:.95rem;color:#78716c}
+  .cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .card{min-height:150px;display:flex;align-items:center;justify-content:center;padding:14px;background:#fff;border-radius:16px;border:3px solid #fdba74;font-size:1.1rem;font-weight:bold}
+  .card.sel{background:#ea580c;border-color:#ea580c;color:#fff}
+</style>
+</head>
+<body>
+<main>
+  <section id="load"><p>読み込み中…</p></section>
+
+  <section id="entry">
+    <h1>ニックネームを<br>教えてください</h1>
+    <input id="name" maxlength="12" placeholder="例：ほりお">
+    <p class="err" id="err"></p>
+    <button class="main" id="joinBtn">参加する</button>
+  </section>
+
+  <section id="wait">
+    <h1><span class="myName"></span>さん、<br>ようこそ！</h1>
+    <p>全員の入力が終わるまで<br>この画面のままお待ちください ⏳</p>
+  </section>
+
+  <section id="matched">
+    <div class="mark"></div>
+    <h1><span class="partner"></span><br>とマッチングしました！<br>探してお話しに行きましょう！</h1>
+    <p>同じマークの人が目印です</p>
+    <button class="main" id="foundBtn">見つけた！</button>
+    <p class="me">あなたは「<span class="myName"></span>」さん</p>
+  </section>
+
+  <section id="talk">
+    <h1>話したいテーマを<br>2人で1つ選ぼう！</h1>
+    <div class="cards" id="cards"></div>
+    <p class="err" id="saveErr"></p>
+    <p class="me">決まったら、どちらかがカードをタップしてください<br>（押し直しで変更できます）</p>
+  </section>
+</main>
+
+<script>
+  // ★GASのウェブアプリURL（末尾が /exec）を貼る
+  const GAS_URL = 'ここに/execで終わるURLを貼る';
+
+  // Googleのログイン情報を送らずに通信する（複数アカウントの端末でも使えるように）
+  async function api(body){
+    const res = await fetch(GAS_URL, { method: 'POST', credentials: 'omit', body: JSON.stringify(body) });
+    const data = await res.json();
+    if (data.failed) throw new Error('failed');
+    return data;
+  }
+
+  const $ = s => document.querySelector(s);
+  const store = {
+    get(k){ try { return localStorage.getItem(k); } catch(e) { return null; } },
+    set(k,v){ try { localStorage.setItem(k,v); } catch(e) {} }
+  };
+  let id = store.get('ib_id'), data = null, timer = null;
+
+  function show(name){
+    document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === name));
+  }
+
+  function render(d){
+    if (!d.joined) { id = null; show('entry'); return; }
+    data = d;
+    document.querySelectorAll('.myName').forEach(e => e.textContent = d.name);
+    if (!d.matched) { show('wait'); return; }
+    const partners = d.partners.map(n => n + 'さん').join('と');
+    $('.mark').textContent = d.mark;
+    $('.partner').textContent = partners || '（相手を調整中）';
+    if (d.partners.length > 1) $('#talk h1').innerHTML = '話したいテーマを<br>3人で1つ選ぼう！';
+    else $('#talk h1').innerHTML = '話したいテーマを<br>2人で1つ選ぼう！';
+    if (store.get('ib_found') === d.round) showCards(); else show('matched');
+  }
+
+  function showCards(){
+    const box = $('#cards');
+    const key = data.round + data.topics.join();
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.textContent = '';
+      data.topics.forEach((t, i) => {
+        const c = document.createElement('div');
+        c.className = 'card';
+        c.textContent = t;
+        c.onclick = () => choose(i);
+        box.appendChild(c);
+      });
+    }
+    paint(data.chosen);
+    show('talk');
+  }
+
+  function paint(n){
+    document.querySelectorAll('.card').forEach((c, i) => c.classList.toggle('sel', i === n));
+  }
+
+  let saving = 0;
+  function choose(i){
+    saving++;
+    clearTimeout(timer);
+    $('#saveErr').textContent = '';
+    paint(i);
+    api({ action: 'choose', id: id, index: i, round: data.round })
+      .then(d => { if (--saving === 0) { render(d); poll(); } })
+      .catch(() => {
+        $('#saveErr').textContent = '送れませんでした。もう一度タップしてください';
+        if (--saving === 0) poll();
+      });
+  }
+
+  // 4〜6秒ごとに状態を確認（端末ごとに間隔をずらす）
+  function poll(){
+    clearTimeout(timer);
+    if (!id) return;
+    const next = () => { timer = setTimeout(poll, 4000 + Math.random() * 2000); };
+    api({ action: 'status', id: id })
+      .then(d => { if (saving) return; render(d); next(); })
+      .catch(next);
+  }
+
+  $('#foundBtn').onclick = () => { store.set('ib_found', data.round); showCards(); };
+
+  $('#joinBtn').onclick = () => {
+    $('#joinBtn').disabled = true;
+    $('#err').textContent = '';
+    api({ action: 'join', name: $('#name').value })
+      .then(r => {
+        $('#joinBtn').disabled = false;
+        if (r.error) { $('#err').textContent = r.error; return; }
+        id = r.id;
+        store.set('ib_id', id);
+        show('load');
+        poll();
+      })
+      .catch(() => {
+        $('#joinBtn').disabled = false;
+        $('#err').textContent = '通信に失敗しました。もう一度押してください';
+      });
+  };
+
+  if (id) { show('load'); poll(); } else { show('entry'); }
+</script>
+</body>
+</html>
