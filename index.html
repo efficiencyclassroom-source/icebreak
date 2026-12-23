@@ -26,7 +26,15 @@
 <main>
   <section id="load"><p>読み込み中…</p></section>
 
+  <section id="room">
+    <h1>部屋番号を<br>入力してください</h1>
+    <input id="code" inputmode="numeric" maxlength="6" placeholder="6けたの番号">
+    <p class="err" id="roomErr"></p>
+    <button class="main" id="roomBtn">次へ</button>
+  </section>
+
   <section id="entry">
+    <p class="title"></p>
     <h1>ニックネームを<br>教えてください</h1>
     <input id="name" maxlength="12" placeholder="例：ほりお">
     <p class="err" id="err"></p>
@@ -54,30 +62,24 @@
   </section>
 </main>
 
+<script src="config.js"></script>
 <script>
-  // ★GASのウェブアプリURL（末尾が /exec）を貼る
-  const GAS_URL = 'https://script.google.com/macros/s/AKfycbygb00L9LBc273tqHlPkthZrs5sYbOQW0pp-9IYlcYd8DA4-2j4OKMzkRSvNGYtLgBt/exec';
-
-  // Googleのログイン情報を送らずに通信する（複数アカウントの端末でも使えるように）
-  async function api(body){
-    const res = await fetch(GAS_URL, { method: 'POST', credentials: 'omit', body: JSON.stringify(body) });
-    const data = await res.json();
-    if (data.failed) throw new Error('failed');
-    return data;
-  }
-
   const $ = s => document.querySelector(s);
   const store = {
     get(k){ try { return localStorage.getItem(k); } catch(e) { return null; } },
     set(k,v){ try { localStorage.setItem(k,v); } catch(e) {} }
   };
-  let id = store.get('ib_id'), data = null, timer = null;
+  const room = new URLSearchParams(location.search).get('room') || '';
+  const K = name => 'ib_' + name + '_' + room; // 部屋ごとに記憶
+  let id = store.get(K('id')), data = null, timer = null;
 
   function show(name){
     document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === name));
   }
 
   function render(d){
+    if (d.noRoom) { id = null; showRoom('その部屋は見つかりません'); return; }
+    document.querySelectorAll('.title').forEach(e => e.textContent = d.title || '');
     if (!d.joined) { id = null; show('entry'); return; }
     data = d;
     document.querySelectorAll('.myName').forEach(e => e.textContent = d.name);
@@ -87,7 +89,7 @@
     $('.partner').textContent = partners || '（相手を調整中）';
     if (d.partners.length > 1) $('#talk h1').innerHTML = '話したいテーマを<br>3人で1つ選ぼう！';
     else $('#talk h1').innerHTML = '話したいテーマを<br>2人で1つ選ぼう！';
-    if (store.get('ib_found') === d.round) showCards(); else show('matched');
+    if (store.get(K('found')) === d.round) showCards(); else show('matched');
   }
 
   function showCards(){
@@ -118,7 +120,7 @@
     clearTimeout(timer);
     $('#saveErr').textContent = '';
     paint(i);
-    api({ action: 'choose', id: id, index: i, round: data.round })
+    api({ action: 'choose', room: room, id: id, index: i, round: data.round })
       .then(d => { if (--saving === 0) { render(d); poll(); } })
       .catch(() => {
         $('#saveErr').textContent = '送れませんでした。もう一度タップしてください';
@@ -126,27 +128,42 @@
       });
   }
 
-  // 4〜6秒ごとに状態を確認（端末ごとに間隔をずらす）
+  // 待ち画面は5〜7秒、トーク中は8〜10秒ごとに確認（通信を減らす）
   function poll(){
     clearTimeout(timer);
     if (!id) return;
-    const next = () => { timer = setTimeout(poll, 4000 + Math.random() * 2000); };
-    api({ action: 'status', id: id })
-      .then(d => { if (saving) return; render(d); next(); })
+    const next = () => {
+      const base = $('#talk').classList.contains('on') ? 8000 : 5000;
+      timer = setTimeout(poll, base + Math.random() * 2000);
+    };
+    if (document.hidden) { next(); return; }
+    api({ action: 'status', room: room, id: id })
+      .then(d => { if (saving) return; render(d); if (id) next(); })
       .catch(next);
   }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
-  $('#foundBtn').onclick = () => { store.set('ib_found', data.round); showCards(); };
+  function showRoom(message){
+    $('#roomErr').textContent = message || '';
+    show('room');
+  }
+  $('#roomBtn').onclick = () => {
+    const v = $('#code').value.trim().replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+    if (/^\d{6}$/.test(v)) location.search = '?room=' + v;
+    else $('#roomErr').textContent = '6けたの番号を入力してください';
+  };
+
+  $('#foundBtn').onclick = () => { store.set(K('found'), data.round); showCards(); };
 
   $('#joinBtn').onclick = () => {
     $('#joinBtn').disabled = true;
     $('#err').textContent = '';
-    api({ action: 'join', name: $('#name').value })
+    api({ action: 'join', room: room, name: $('#name').value })
       .then(r => {
         $('#joinBtn').disabled = false;
         if (r.error) { $('#err').textContent = r.error; return; }
         id = r.id;
-        store.set('ib_id', id);
+        store.set(K('id'), id);
         show('load');
         poll();
       })
@@ -156,7 +173,14 @@
       });
   };
 
-  if (id) { show('load'); poll(); } else { show('entry'); }
+  if (!room) showRoom();
+  else {
+    show('load');
+    const start = () => api({ action: 'status', room: room, id: id })
+      .then(d => { render(d); if (id) poll(); })
+      .catch(() => setTimeout(start, 4000));
+    start();
+  }
 </script>
 </body>
 </html>

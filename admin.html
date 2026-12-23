@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>先生用｜アイスブレイク</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#f8fafc;color:#1e293b}
+  main{max-width:640px;margin:0 auto;padding:24px 16px}
+  input{width:100%;font-size:1.05rem;padding:10px;border:2px solid #cbd5e1;border-radius:8px;margin:4px 0}
+  button{font-size:1rem;padding:10px 16px;border:0;border-radius:8px;background:#e2e8f0}
+  button.main{width:100%;font-size:1.2rem;font-weight:bold;padding:14px;background:#ea580c;color:#fff;margin:12px 0}
+  button:disabled{opacity:.5}
+  .box{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin-bottom:16px}
+  .count{font-size:2rem;font-weight:bold}
+  .chip{display:inline-block;background:#fff;border:1px solid #cbd5e1;border-radius:999px;padding:6px 12px;margin:4px}
+  .chip b{cursor:pointer;color:#b91c1c;margin-left:8px}
+  .err{color:#b91c1c;position:sticky;top:0;background:#f8fafc}
+  #qr{display:flex;justify-content:center;margin:12px}
+  .big{font-size:2rem;font-weight:bold;text-align:center;letter-spacing:.2em}
+  summary{font-weight:bold;cursor:pointer;margin:8px 0}
+  #panel{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h2>アイスブレイク 先生用ページ</h2>
+  <p class="err" id="err"></p>
+
+  <div id="start">
+    <div class="box">
+      <h3>自分の部屋を開く</h3>
+      <input id="room" inputmode="numeric" maxlength="6" placeholder="部屋番号（6けた）">
+      <input id="key" type="password" placeholder="合言葉">
+      <button class="main" id="openBtn">開く</button>
+    </div>
+    <details class="box">
+      <summary>新しい部屋を作る</summary>
+      <input id="invite" type="password" placeholder="招待コード（配った人から聞いてください）">
+      <input id="title" maxlength="20" placeholder="部屋の名前（例：○○小 冬の研修）">
+      <input id="newKey" type="password" placeholder="自分で決める合言葉（4文字以上）">
+      <p>お題（4つ）</p>
+      <div id="newTopics"></div>
+      <button class="main" id="createBtn">部屋を作る</button>
+    </details>
+  </div>
+
+  <div id="panel">
+    <h3 id="roomTitle"></h3>
+    <details class="box" open>
+      <summary>参加用QRコード（スクリーンに映す）</summary>
+      <div id="qr"></div>
+      <p>部屋番号（合言葉と一緒に控えてください）</p>
+      <div class="big" id="code"></div>
+      <p id="url" style="word-break:break-all;text-align:center"></p>
+    </details>
+    <details class="box">
+      <summary>お題を変える</summary>
+      <div id="editTopics"></div>
+      <button id="topicsBtn">お題を保存</button>
+    </details>
+    <p>参加者 <span class="count" id="count">0</span> 人（<span id="waiting">0</span> 人がマッチング待ち）</p>
+    <div id="players"></div>
+    <button class="main" id="matchBtn">マッチングする 🎉</button>
+    <div id="tally"></div>
+    <div id="groups"></div>
+    <hr>
+    <p>
+      <button id="resetBtn">参加者を全員消す</button>
+      <button id="destroyBtn">この部屋を削除</button>
+      <button id="closeBtn">部屋を閉じて戻る</button>
+    </p>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="config.js"></script>
+<script>
+  const $ = s => document.querySelector(s);
+  const DEFAULTS = ['2学期嬉しかったこと','冬休み楽しみなこと','AIを使って便利だったこと','AIを使ってやってみたいこと'];
+  const session = {
+    get(){ try { return JSON.parse(sessionStorage.getItem('ib_admin')); } catch(e) { return null; } },
+    set(v){ try { sessionStorage.setItem('ib_admin', JSON.stringify(v)); } catch(e) {} }
+  };
+  let auth = null, timer = null, shown = '', version = 0;
+
+  function el(tag, text, cls){
+    const e = document.createElement(tag);
+    e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  function topicInputs(box, values){
+    box.textContent = '';
+    values.forEach((v, i) => {
+      const input = document.createElement('input');
+      input.maxLength = 30;
+      input.value = v;
+      input.placeholder = 'お題' + (i + 1);
+      box.appendChild(input);
+    });
+  }
+  const readTopics = box => Array.from(box.querySelectorAll('input'), i => i.value);
+  const error = message => $('#err').textContent = message || '';
+
+  // 先生の操作。成功したら画面を更新する
+  async function act(action, extra){
+    const mine = ++version;
+    try {
+      const d = await api({ action: action, room: auth.room, key: auth.key, ...extra });
+      if (mine !== version || !auth) return false;
+      if (d.error) { error(d.error); if (!shown) auth = null; return false; }
+      if (d.destroyed) { close(); return true; }
+      error('');
+      render(d);
+      return true;
+    } catch(e) {
+      if (mine === version) error('通信に失敗しました');
+      return false;
+    }
+  }
+
+  function render(d){
+    $('#start').style.display = 'none';
+    $('#panel').style.display = 'block';
+    session.set(auth);
+    $('#roomTitle').textContent = d.title;
+    if (shown !== d.room) {
+      shown = d.room;
+      const url = new URL('index.html?room=' + d.room, location.href).href;
+      $('#code').textContent = d.room;
+      $('#url').textContent = url;
+      $('#qr').textContent = '';
+      if (window.QRCode) new QRCode($('#qr'), { text: url, width: 260, height: 260 });
+      topicInputs($('#editTopics'), d.topics);
+    }
+    $('#count').textContent = d.players.length;
+    $('#waiting').textContent = d.players.filter(p => p.group < 0).length;
+
+    $('#players').textContent = '';
+    d.players.forEach(p => {
+      const chip = el('span', p.name, 'chip');
+      const x = el('b', '×');
+      x.onclick = () => { if (confirm(p.name + ' さんを削除しますか？')) act('remove', { id: p.id }); };
+      chip.appendChild(x);
+      $('#players').appendChild(chip);
+    });
+
+    $('#tally').textContent = '';
+    $('#groups').textContent = '';
+    if (d.groups.length) {
+      $('#tally').appendChild(el('h3', '選ばれたお題'));
+      d.topics.forEach(t => $('#tally').appendChild(
+        el('p', t + '：' + d.groups.filter(g => g.topic === t).length + '組')));
+      $('#groups').appendChild(el('h3', d.round + '回目の組み合わせ'));
+      d.groups.forEach(g => $('#groups').appendChild(
+        el('p', g.mark + ' ' + g.names.join(' ・ ') + '　→　' + (g.topic || '（まだ選んでいません）'))));
+    }
+    $('#matchBtn').textContent = d.round ? 'もう一度マッチングする 🔁' : 'マッチングする 🎉';
+  }
+
+  function loop(){
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (!auth) return;
+      if (!document.hidden && !$('#matchBtn').disabled) await act('admin');
+      if (auth) loop();
+    }, 6000);
+  }
+
+  async function open(a){
+    auth = a; shown = '';
+    if (await act('admin')) loop(); else auth = null;
+  }
+  function close(){
+    auth = null; shown = ''; version++;
+    clearTimeout(timer);
+    session.set(null);
+    $('#panel').style.display = 'none';
+    $('#start').style.display = 'block';
+  }
+  async function busy(button, work){
+    button.disabled = true;
+    try { await work(); } finally { button.disabled = false; }
+  }
+
+  topicInputs($('#newTopics'), DEFAULTS);
+
+  $('#openBtn').onclick = e => busy(e.target, () => open({ room: $('#room').value.trim(), key: $('#key').value }));
+
+  $('#createBtn').onclick = e => busy(e.target, async () => {
+    error('');
+    try {
+      const key = $('#newKey').value;
+      const d = await api({ action: 'create', invite: $('#invite').value, title: $('#title').value,
+        key: key, topics: readTopics($('#newTopics')) });
+      if (d.error) { error(d.error); return; }
+      await open({ room: d.room, key: key });
+    } catch(err) { error('通信に失敗しました'); }
+  });
+
+  $('#topicsBtn').onclick = e => busy(e.target, async () => {
+    if (!confirm('お題を保存します。選択済みのお題はリセットされます。よいですか？')) return;
+    if (await act('topics', { topics: readTopics($('#editTopics')) })) alert('保存しました');
+  });
+  $('#matchBtn').onclick = e => busy(e.target, async () => {
+    if (confirm('全員の端末にマッチング結果を送ります。よいですか？')) await act('match');
+  });
+  $('#resetBtn').onclick = () => { if (confirm('参加者と組み合わせをすべて消します。よいですか？')) act('reset'); };
+  $('#destroyBtn').onclick = () => { if (confirm('この部屋を削除します。元に戻せません。よいですか？')) act('destroy'); };
+  $('#closeBtn').onclick = close;
+
+  const saved = session.get();
+  if (saved) open(saved);
+</script>
+</body>
+</html>
