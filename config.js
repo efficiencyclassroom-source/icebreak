@@ -1,5 +1,5 @@
 // ★GASのウェブアプリURL（末尾が /exec）を貼る。設定はこの1か所だけです
-const GAS_URL = 'ここに/execで終わるURLを貼る';
+const GAS_URL = 'https://script.google.com/macros/s/AKfycbygb00L9LBc273tqHlPkthZrs5sYbOQW0pp-9IYlcYd8DA4-2j4OKMzkRSvNGYtLgBt/exec';
 
 // Googleのログイン情報を送らずに通信する（複数アカウントの端末でも使えるように）
 async function api(body){
